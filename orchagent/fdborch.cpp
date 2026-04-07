@@ -305,7 +305,27 @@ void FdbOrch::update(sai_fdb_event_t        type,
             */
             SWSS_LOG_INFO("Flush event: Failed to get port by bridge port ID 0x%" PRIx64 ".",
                         bridge_port_id);
-        } else {
+        } else if (type == SAI_FDB_EVENT_AGED || type == SAI_FDB_EVENT_MOVE)
+        {
+            /* Bridge port OID was invalidated below orchagent (e.g. by SAI during
+               a LAG member transition) without orchagent calling removeBridgePort().
+               The ASIC has already removed/moved the entry, so remove it from
+               orchagent's cache to prevent software/ASIC FDB state divergence.
+            */
+            SWSS_LOG_WARN("Failed to get port by bridge port ID 0x%" PRIx64
+                          " for %s event, removing stale FDB entry MAC %s bvid 0x%" PRIx64 ".",
+                          bridge_port_id,
+                          type == SAI_FDB_EVENT_AGED ? "AGED" : "MOVE",
+                          update.entry.mac.to_string().c_str(), entry->bv_id);
+            auto existing = m_entries.find(update.entry);
+            if (existing != m_entries.end())
+            {
+                clearFdbEntry(update.entry);
+            }
+            return;
+        }
+        else
+        {
             SWSS_LOG_ERROR("Failed to get port by bridge port ID 0x%" PRIx64 ".",
                         bridge_port_id);
             return;
@@ -563,8 +583,14 @@ void FdbOrch::update(sai_fdb_event_t        type,
         }
         else if (!m_portsOrch->getPortByBridgePortId(existing_entry->second.bridge_port_id, port_old))
         {
-            SWSS_LOG_ERROR("FdbOrch MOVE notification: Failed to get port by bridge port ID 0x%" PRIx64, existing_entry->second.bridge_port_id);
-            return;
+            /* Old bridge port OID is stale (invalidated below orchagent). The new
+               bridge_port_id was already resolved at the top of this function so
+               we can still process the MOVE - just proceed with an empty port_old.
+            */
+            SWSS_LOG_WARN("FdbOrch MOVE notification: Failed to get old port by bridge port ID 0x%" PRIx64
+                          ", proceeding with MOVE for MAC %s bvid 0x%" PRIx64 ".",
+                          existing_entry->second.bridge_port_id,
+                          update.entry.mac.to_string().c_str(), entry->bv_id);
         }
 
         /* If the existing MAC is MCLAG remote, change its type to dynamic. */
